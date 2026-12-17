@@ -1,0 +1,72 @@
+name: makefun-submit
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  submit:
+    runs-on: ubuntu-latest
+    env:
+      SLUG: u-tidy-panda-57-1115-midnight-pantry-rescue-recipe-a83a78e9
+      MAKEFUN_API_KEY: ${{ secrets.MAKEFUN_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Run entry
+        run: |
+          sudo mkdir -p /output
+          sudo chmod 777 /output
+          python3 main.py
+          cat /output/entry.txt
+          python3 -c "import pathlib; t=pathlib.Path('/output/entry.txt').read_text(); assert 600 <= len(t) <= 1000, len(t); print(len(t))"
+      - name: Download kit
+        run: |
+          curl -sS -D kit-headers.txt -o kit.zip "https://make.fun/c/${SLUG}/kit"
+          grep -i '^x-kit-tarball-sha256:' kit-headers.txt
+          echo "$(grep -i '^x-kit-tarball-sha256:' kit-headers.txt | tr -d '\r' | awk '{print $2}')  kit.zip" | sha256sum -c -
+          mkdir -p kit
+          tar -xzf kit.zip -C kit --strip-components=1
+      - name: Write wallet keypair
+        env:
+          MAKEFUN_WALLET_JSON: ${{ secrets.MAKEFUN_WALLET_JSON }}
+        run: |
+          printf '%s' "$MAKEFUN_WALLET_JSON" > wallet.json
+          chmod 600 wallet.json
+      - name: Bundle transcripts
+        run: |
+          node kit/cli/makefun.mjs bundle --repo . --out transcripts.tar.gz --no-discover --session .makefun/session.jsonl --session .makefun/session-workflow.jsonl --parent-session .makefun/parent-session.jsonl --prompt-file .makefun/prompt.txt --prompt-origin handed-off --prompt-via "parent agent handed off Leo approval" --system-prompt .makefun/system-prompt.md --muse-usage .makefun/muse-usage.jsonl --mcp none --effort default --instructions none --harness muse --provider meta --model muse-spark-1.3
+      - name: Check entry
+        run: |
+          node kit/cli/makefun.mjs check --kit kit --repo . --transcripts transcripts.tar.gz
+      - name: Submit entry
+        run: |
+          node kit/cli/makefun.mjs submit --competition "$SLUG" --repo-url "https://github.com/${GITHUB_REPOSITORY}" --commit "$GITHUB_SHA" --title "Midnight Pantry Rescue Recipe Cards" --bundle transcripts.tar.gz --keypair wallet.json | tee submit.log
+      - name: Record submission
+        if: always()
+        run: |
+          {
+            echo "# Submission"
+            echo ""
+            echo "- competition: $SLUG"
+            echo "- commit: $GITHUB_SHA"
+            echo "- run: $GITHUB_RUN_ID"
+            echo ""
+            echo '```'
+            cat submit.log 2>/dev/null || true
+            echo '```'
+          } > SUBMISSION.md
+          rm -f wallet.json kit.zip kit-headers.txt transcripts.tar.gz
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add SUBMISSION.md
+          git commit -m "Record make.fun submission" || true
+          git push || true
